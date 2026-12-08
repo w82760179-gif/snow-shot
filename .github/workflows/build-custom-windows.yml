@@ -52,12 +52,12 @@ jobs:
           workspaces: |
             snow-crates -> build/kal-custom-x64/cargo
 
-      - name: Cache Qt 6.12.0 (MSVC x64)
+      - name: Restore Qt 6.12.0 cache
         id: cache-qt
-        uses: actions/cache@v4
+        uses: actions/cache/restore@v4
         with:
           path: D:/Qt/6.12.0/msvc2022_64
-          key: qt-6.12.0-msvc2022-64-base-svg-tools-imgfmt-v1
+          key: qt-6.12.0-msvc2022-64-full-v2
 
       - name: Install Qt 6.12.0 directly from download.qt.io
         if: steps.cache-qt.outputs.cache-hit != 'true'
@@ -70,6 +70,7 @@ jobs:
             "qt.qt6.6120.win64_msvc2022_64/${ver}qtbase-Windows-Windows_11_24H2-MSVC2022-Windows-Windows_11_24H2-X86_64.7z",
             "qt.qt6.6120.win64_msvc2022_64/${ver}qtsvg-Windows-Windows_11_24H2-MSVC2022-Windows-Windows_11_24H2-X86_64.7z",
             "qt.qt6.6120.win64_msvc2022_64/${ver}qttools-Windows-Windows_11_24H2-MSVC2022-Windows-Windows_11_24H2-X86_64.7z",
+            "qt.qt6.6120.win64_msvc2022_64/${ver}qttranslations-Windows-Windows_11_24H2-MSVC2022-Windows-Windows_11_24H2-X86_64.7z",
             "qt.qt6.6120.addons.qtimageformats.win64_msvc2022_64/${ver}qtimageformats-Windows-Windows_11_24H2-MSVC2022-Windows-Windows_11_24H2-X86_64.7z"
           )
           New-Item -ItemType Directory -Path "D:/Qt/6.12.0/msvc2022_64" -Force | Out-Null
@@ -88,12 +89,22 @@ jobs:
             "[Paths]`nPrefix=..`n" | Set-Content -Path $qtConf -Encoding ASCII
           }
 
+      - name: Save Qt 6.12.0 cache
+        if: steps.cache-qt.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: D:/Qt/6.12.0/msvc2022_64
+          key: qt-6.12.0-msvc2022-64-full-v2
+
       - name: Export Qt 6.12.0 environment & verify
         shell: pwsh
         run: |
           $qtRoot = "D:/Qt/6.12.0/msvc2022_64"
           if (-not (Test-Path "$qtRoot/lib/cmake/Qt6/Qt6Config.cmake")) {
             throw "Qt6Config.cmake not found under $qtRoot"
+          }
+          if (-not (Test-Path "$qtRoot/translations/qtbase_zh_CN.qm")) {
+            throw "qtbase_zh_CN.qm not found under $qtRoot/translations"
           }
           "Qt6_DIR=$qtRoot" >> $env:GITHUB_ENV
           "QTDIR=$qtRoot" >> $env:GITHUB_ENV
@@ -108,16 +119,17 @@ jobs:
             $tc | ConvertTo-Json | Set-Content -Path $tcPath -Encoding UTF8
           }
 
-      - name: Cache vcpkg binary archives
-        uses: actions/cache@v4
+      - name: Restore vcpkg binary cache
+        id: cache-vcpkg
+        uses: actions/cache/restore@v4
         with:
           path: |
             D:/vcpkg-archives
             .tools/vcpkg/installed/dynamic
-          key: vcpkg-snow-shot-x64-${{ env.MSVC_VERSION }}-${{ hashFiles('vcpkg.json', 'vcpkg-configuration.json', 'cmake/vcpkg-overlay-ports/**', 'cmake/vcpkg-overlay-triplets/x64-windows.cmake') }}
+          key: vcpkg-snow-shot-x64-rel-v1-${{ env.MSVC_VERSION }}-${{ hashFiles('vcpkg.json', 'vcpkg-configuration.json', 'cmake/vcpkg-overlay-ports/**') }}
           restore-keys: |
-            vcpkg-snow-shot-x64-${{ env.MSVC_VERSION }}-
-            vcpkg-snow-shot-x64-
+            vcpkg-snow-shot-x64-rel-${{ env.MSVC_VERSION }}-
+            vcpkg-snow-shot-x64-rel-
 
       - name: Bootstrap pinned vcpkg
         shell: pwsh
@@ -142,7 +154,46 @@ jobs:
         with:
           arch: x64
 
-      - name: Run CMake configure & build
+      - name: Install vcpkg dependencies (Release-only)
+        shell: pwsh
+        run: |
+          $repoRoot = (Get-Location).Path
+          $vcpkgRoot = "$repoRoot\.tools\vcpkg"
+          $env:VCPKG_ROOT = $vcpkgRoot
+
+          # Create Release-only overlay triplet to avoid compiling unused Debug dependencies
+          $tripletFile = "$repoRoot\cmake\vcpkg-overlay-triplets\x64-windows.cmake"
+          $tripletText = Get-Content -Path $tripletFile -Raw
+          if ($tripletText -notmatch 'VCPKG_BUILD_TYPE') {
+            Add-Content -Path $tripletFile -Value "`nset(VCPKG_BUILD_TYPE release)"
+          }
+
+          $overlayPorts = @(
+            "crashpad", "ffmpeg", "ffmpeg-bin2c", "libde265", "libheif", "libjxl",
+            "libvpl", "amd-amf", "minizip-ng", "opencv4", "x264", "x265", "zlib"
+          ) | ForEach-Object { "--overlay-ports=$repoRoot/cmake/vcpkg-overlay-ports/$_" }
+
+          $argsList = @(
+            "install",
+            "--triplet=x64-windows",
+            "--x-install-root=$vcpkgRoot/installed/dynamic",
+            "--x-feature=snow-shot",
+            "--overlay-triplets=$repoRoot/cmake/vcpkg-overlay-triplets"
+          ) + $overlayPorts
+
+          & "$vcpkgRoot\vcpkg.exe" @argsList
+          if ($LASTEXITCODE -ne 0) { throw "vcpkg install failed" }
+
+      - name: Save vcpkg binary cache immediately
+        if: steps.cache-vcpkg.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            D:/vcpkg-archives
+            .tools/vcpkg/installed/dynamic
+          key: vcpkg-snow-shot-x64-rel-v1-${{ env.MSVC_VERSION }}-${{ hashFiles('vcpkg.json', 'vcpkg-configuration.json', 'cmake/vcpkg-overlay-ports/**') }}
+
+      - name: Configure CMake (Ninja Release)
         shell: pwsh
         run: |
           $repoRoot = (Get-Location).Path
@@ -187,6 +238,11 @@ jobs:
             "-DSNOW_RUST_RELEASE_PROFILE=release-fast"
           if ($LASTEXITCODE -ne 0) { throw "CMake configure failed" }
 
+      - name: Build snow_shot
+        shell: pwsh
+        run: |
+          $repoRoot = (Get-Location).Path
+          $buildDir = "$repoRoot/build/kal-custom-x64"
           cmake --build $buildDir --target snow_shot --parallel
           if ($LASTEXITCODE -ne 0) { throw "CMake build failed" }
 
