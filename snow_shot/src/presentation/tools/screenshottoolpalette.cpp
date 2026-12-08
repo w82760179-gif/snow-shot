@@ -187,7 +187,7 @@ const ImageEditingStripButton kImageEditingStripButtons[]{
 };
 namespace toolbar_layout = snow_shot::presentation::toolbar_layout;
 
-constexpr int TOOLBAR_ITEM_SPACING = 8;
+constexpr int TOOLBAR_ITEM_SPACING = 4;
 [[maybe_unused]] constexpr const char* TOOLTIP_TRANSLATIONS[] = {
     QT_TRANSLATE_NOOP("ScreenshotToolPalette", "Edit selection"),
     QT_TRANSLATE_NOOP("ScreenshotToolPalette", "Pan"),
@@ -2037,8 +2037,12 @@ void ScreenshotToolPalette::refreshThemeDependentIcons() {
 
     const auto scheme = snow_shot::presentation::styles::generateThemeColorScheme();
     if (m_copyButton != nullptr && !m_options.copyButtonWithNeutralIcon) {
+        const bool qqConfirmStyle =
+            m_options.actionToolsLayoutKind ==
+            snow_shot::storage::ScreenshotToolbarLayoutKind::ActionTools;
         m_copyButton->setIconRef(snow_shot::presentation::icons::withPrimaryColor(
-            outlined_icons::Copy(), scheme.map.colorPrimary));
+            qqConfirmStyle ? outlined_icons::Check() : outlined_icons::Copy(),
+            qqConfirmStyle ? QColor(0x07, 0xC1, 0x60) : scheme.map.colorPrimary));
     }
     if (m_confirmButton != nullptr) {
         m_confirmButton->setIconRef(snow_shot::presentation::icons::withPrimaryColor(
@@ -6315,9 +6319,17 @@ void ScreenshotToolPalette::refreshActionToolGroup(int groupIndex) {
         }
     };
     applyActionToolShortcutTooltip(group.trigger, entryItemId);
-    auto entryIcon = toolbar_layout::icon(entryDescriptor->icon);
-    if (entryItemId == QStringLiteral("confirm") ||
-        (entryItemId == QStringLiteral("copy") && !m_options.copyButtonWithNeutralIcon)) {
+    const bool qqConfirmStyle =
+        entryItemId == QStringLiteral("copy") && !m_options.copyButtonWithNeutralIcon &&
+        m_options.actionToolsLayoutKind ==
+            snow_shot::storage::ScreenshotToolbarLayoutKind::ActionTools;
+    auto entryIcon =
+        qqConfirmStyle ? outlined_icons::Check() : toolbar_layout::icon(entryDescriptor->icon);
+    if (qqConfirmStyle) {
+        entryIcon = snow_shot::presentation::icons::withPrimaryColor(entryIcon,
+                                                                     QColor(0x07, 0xC1, 0x60));
+    } else if (entryItemId == QStringLiteral("confirm") ||
+               (entryItemId == QStringLiteral("copy") && !m_options.copyButtonWithNeutralIcon)) {
         entryIcon = snow_shot::presentation::icons::withPrimaryColor(
             entryIcon,
             snow_shot::presentation::styles::generateThemeColorScheme().map.colorPrimary);
@@ -6529,8 +6541,19 @@ void ScreenshotToolPalette::applyMainToolbarLayout(bool notify) {
         }
     };
 
+    const bool qqScreenshotToolbar =
+        !m_options.showRecordingControls &&
+        m_options.actionToolsLayoutKind ==
+            snow_shot::storage::ScreenshotToolbarLayoutKind::ActionTools;
+
     addFixedWidget(m_recordExportSettingsButton);
-    addFixedWidget(m_moveButton);
+    if (qqScreenshotToolbar) {
+        if (m_moveButton != nullptr) {
+            m_moveButton->hide();
+        }
+    } else {
+        addFixedWidget(m_moveButton);
+    }
     if (!m_toolbarLayout.has_value()) {
         addFixedWidget(m_selectButton);
     }
@@ -6544,9 +6567,15 @@ void ScreenshotToolPalette::applyMainToolbarLayout(bool notify) {
         }
     }
 
+    adqt::widgets::AdButton* deferredUndo = nullptr;
+    adqt::widgets::AdButton* deferredRedo = nullptr;
+    bool seenDrawingSeparator = false;
+    QString lastDrawingItemId;
+
     for (const QStringList& position : normalized.positions) {
         if (std::any_of(position.cbegin(), position.cend(), toolbar_layout::isSeparator)) {
             addSeparator();
+            seenDrawingSeparator = true;
             continue;
         }
         const auto stack =
@@ -6556,6 +6585,16 @@ void ScreenshotToolPalette::applyMainToolbarLayout(bool notify) {
         const QStringList& availableItemIds = stack.itemIds;
         if (availableItemIds.isEmpty()) {
             continue;
+        }
+        if (qqScreenshotToolbar && availableItemIds.size() == 1) {
+            if (availableItemIds.constFirst() == QStringLiteral("undo")) {
+                deferredUndo = m_undoButton;
+                continue;
+            }
+            if (availableItemIds.constFirst() == QStringLiteral("redo")) {
+                deferredRedo = m_redoButton;
+                continue;
+            }
         }
         if (hasContent && !separated) {
             addMainToolbarSpacing(TOOLBAR_ITEM_SPACING);
@@ -6617,6 +6656,7 @@ void ScreenshotToolPalette::applyMainToolbarLayout(bool notify) {
         layout->addWidget(group.trigger);
         m_drawingToolGroups.push_back(group);
         refreshDrawingToolGroup(static_cast<int>(m_drawingToolGroups.size()) - 1);
+        lastDrawingItemId = group.entryItemId;
         hasContent = true;
         separated = false;
     }
@@ -6684,6 +6724,18 @@ void ScreenshotToolPalette::applyMainToolbarLayout(bool notify) {
     };
     bool hasActionPositions = false;
     bool actionSeparatorPending = false;
+    bool deferredHistoryInserted = false;
+    const bool mergeLeadingActionGroup =
+        qqScreenshotToolbar && seenDrawingSeparator &&
+        lastDrawingItemId == QStringLiteral("filter");
+    const auto insertDeferredHistory = [&]() {
+        if (deferredHistoryInserted || (deferredUndo == nullptr && deferredRedo == nullptr)) {
+            return;
+        }
+        deferredHistoryInserted = true;
+        addFixedWidget(deferredUndo);
+        addFixedWidget(deferredRedo);
+    };
     auto actionPositions = m_actionToolsLayout.positions;
     if (m_pinButton && m_options.actionToolsLayoutKind ==
                            snow_shot::storage::ScreenshotToolbarLayoutKind::PinnedActionTools) {
@@ -6716,8 +6768,9 @@ void ScreenshotToolPalette::applyMainToolbarLayout(bool notify) {
         if (actionSeparatorPending) {
             addSeparator();
             actionSeparatorPending = false;
+            insertDeferredHistory();
         }
-        if (!hasActionPositions && hasContent) {
+        if (!hasActionPositions && hasContent && !mergeLeadingActionGroup) {
             addSeparator();
         }
         if (!stripToolsAdded && availableItemIds.contains(QStringLiteral("table-recognition"))) {
@@ -6734,6 +6787,14 @@ void ScreenshotToolPalette::applyMainToolbarLayout(bool notify) {
         hasContent = true;
         separated = false;
         hasActionPositions = true;
+    }
+
+    if (qqScreenshotToolbar && !deferredHistoryInserted &&
+        (deferredUndo != nullptr || deferredRedo != nullptr)) {
+        if (hasContent) {
+            addSeparator();
+        }
+        insertDeferredHistory();
     }
 
     // Keep the editor tools available even when recognition is hidden or unavailable.
@@ -7254,7 +7315,7 @@ bool ScreenshotToolPalette::addMainSecondaryButtons(const Options& options, QBox
         connect(m_cloudUploadButton, &adqt::widgets::AdButton::clicked, this,
                 [this] { activateActionTool(QStringLiteral("upload-to-cloud")); });
         setCloudUploadBusy(m_cloudUploadBusy);
-        m_saveButton = addActionButton("Save as file", custom_outlined_icons::Save());
+        m_saveButton = addActionButton("Save as file", outlined_icons::Download());
         applyScreenshotShortcutTooltip(m_saveButton, QStringLiteral("Save as file"),
                                        QStringLiteral("save_as_file"));
         m_saveButton->setObjectName(QStringLiteral("screenshotSaveAsFileButton"));
@@ -7484,7 +7545,7 @@ void ScreenshotToolPalette::addMainActionButtons(const Options& options, QBoxLay
         connect(m_cloudUploadButton, &adqt::widgets::AdButton::clicked, this,
                 [this] { activateActionTool(QStringLiteral("upload-to-cloud")); });
         setCloudUploadBusy(m_cloudUploadBusy);
-        m_saveButton = addActionButton("Save as file", custom_outlined_icons::Save());
+        m_saveButton = addActionButton("Save as file", outlined_icons::Download());
         applyScreenshotShortcutTooltip(m_saveButton, QStringLiteral("Save as file"),
                                        QStringLiteral("save_as_file"));
         m_saveButton->setObjectName(QStringLiteral("screenshotSaveAsFileButton"));
@@ -7494,10 +7555,16 @@ void ScreenshotToolPalette::addMainActionButtons(const Options& options, QBoxLay
     }
 
     if ((options.actions & CopyAction) != 0) {
-        m_copyButton =
-            addActionButton("Copy to clipboard", options.copyButtonWithNeutralIcon
-                                                     ? outlined_icons::Copy()
-                                                     : primaryIcon(outlined_icons::Copy()));
+        const bool qqConfirmStyle =
+            options.actionToolsLayoutKind ==
+            snow_shot::storage::ScreenshotToolbarLayoutKind::ActionTools;
+        m_copyButton = addActionButton(
+            "Copy to clipboard",
+            options.copyButtonWithNeutralIcon
+                ? outlined_icons::Copy()
+                : (qqConfirmStyle ? snow_shot::presentation::icons::withPrimaryColor(
+                                        outlined_icons::Check(), QColor(0x07, 0xC1, 0x60))
+                                  : primaryIcon(outlined_icons::Copy())));
         applyScreenshotShortcutTooltip(m_copyButton, QStringLiteral("Copy to clipboard"),
                                        QStringLiteral("copy_to_clipboard"));
         addButton(m_copyButton);

@@ -2606,11 +2606,12 @@ SOFTWARE.
     {std::string_view("snow-shot"), std::string_view("outlined"),
      std::string_view("tool-rectangle"),
      std::string_view(
-         R"ADQT_SVG_216(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" fill="none" stroke="__ADQT_SLOT_PRIMARY__" stroke-width="72" stroke-linejoin="round">
-  <rect x="100" y="216" width="824" height="592" rx="20"/>
+         R"ADQT_SVG_216(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" fill="none" stroke="__ADQT_SLOT_PRIMARY__" stroke-width="72" stroke-linecap="round" stroke-linejoin="round">
+  <path d="M448 656H224a88 88 0 0 1-88-88V224a88 88 0 0 1 88-88h344a88 88 0 0 1 88 88v224"/>
+  <circle cx="668" cy="668" r="220"/>
 </svg>
 )ADQT_SVG_216"),
-     std::string_view("c298533dce90cace9210ee12149106ff0b9350befe893e16635ccd0ca1ec7cb9"),
+     std::string_view("bb575ad05ffb8912780f5de53b7b0412499b97728b62607b8c9287b4d2f66adb"),
      IconColorModel::Monochrome, IconFit::Contain,
      IconStaticColors{std::string_view(""), std::string_view(""), std::string_view("")}, false},
     {std::string_view("snow-shot"), std::string_view("outlined"), std::string_view("tool-select"),
@@ -2864,7 +2865,7 @@ SOFTWARE.
 
 constexpr IconPack kStaticPack{
     std::string_view("snow-shot"), std::string_view("Snow Shot project-owned static SVG assets"),
-    std::string_view("66525ef4c9b739a667d6aea0ebcc0fe04b88c534734c16c4585b821b42948f6c"), kEntries,
+    std::string_view("a875d1dc09d22767dcaa55bfef5402cf6688111e515e8b00ecf9ae6d052df227"), kEntries,
     sizeof(kEntries) / sizeof(kEntries[0])};
 
 } // namespace

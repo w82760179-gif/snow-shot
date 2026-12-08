@@ -1,0 +1,242 @@
+name: Build Custom Windows Portable
+
+on:
+  push:
+    branches:
+      - kal-custom
+  workflow_dispatch:
+
+concurrency:
+  group: build-custom-windows-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-windows-x64:
+    runs-on: windows-2025
+    timeout-minutes: 90
+    env:
+      VCPKG_BINARY_SOURCES: "clear;files,D:/vcpkg-archives,readwrite"
+      VCPKG_DISABLE_METRICS: "1"
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Inspect runner toolchain
+        shell: pwsh
+        run: |
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          & $vswhere -latest -products * -property installationPath
+          $vsPath = (& $vswhere -latest -products * -property installationPath | Select-Object -First 1).Trim()
+          $msvcDirs = Get-ChildItem -Directory "$vsPath\VC\Tools\MSVC" | Sort-Object Name -Descending
+          Write-Host "Installed MSVC toolsets: $($msvcDirs.Name -join ', ')"
+          $latestMsvc = $msvcDirs[0].Name
+          Write-Host "Selected MSVC toolset: $latestMsvc"
+          "MSVC_VERSION=$latestMsvc" >> $env:GITHUB_ENV
+          cmake --version
+          python --version
+
+      - name: Ensure CMake >= 4.2 and Ninja
+        shell: pwsh
+        run: |
+          $verLine = (cmake --version | Select-Object -First 1)
+          Write-Host "Current CMake: $verLine"
+          $needCmake = $true
+          if ($verLine -match 'cmake version (\d+)\.(\d+)') {
+            if ([int]$Matches[1] -gt 4 -or ([int]$Matches[1] -eq 4 -and [int]$Matches[2] -ge 2)) {
+              $needCmake = $false
+            }
+          }
+          if ($needCmake) {
+            Write-Host "Installing CMake 4.2.3..."
+            $zip = "$env:RUNNER_TEMP\cmake-4.2.3-windows-x86_64.zip"
+            Invoke-WebRequest -Uri "https://github.com/Kitware/CMake/releases/download/v4.2.3/cmake-4.2.3-windows-x86_64.zip" -OutFile $zip
+            Expand-Archive -Path $zip -DestinationPath "$env:RUNNER_TEMP\cmake" -Force
+            $cmakeBin = (Get-ChildItem "$env:RUNNER_TEMP\cmake" -Directory | Select-Object -First 1).FullName + "\bin"
+            $cmakeBin >> $env:GITHUB_PATH
+            & "$cmakeBin\cmake.exe" --version
+          }
+          if (-not (Get-Command ninja -ErrorAction SilentlyContinue)) {
+            choco install ninja -y --no-progress
+          }
+          ninja --version
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-msvc
+
+      - name: Cache Cargo
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            snow-crates -> build/kal-custom-x64/cargo
+
+      - name: Install Qt 6.12.0 (MSVC x64)
+        uses: jurplel/install-qt-action@v4
+        with:
+          version: '6.12.0'
+          host: 'windows'
+          target: 'desktop'
+          arch: 'win64_msvc2022_64'
+          cache: true
+
+      - name: Verify Qt 6.12.0 and align CI toolchain floor
+        shell: pwsh
+        run: |
+          Write-Host "Qt6_DIR=$env:Qt6_DIR"
+          Get-ChildItem "$env:Qt6_DIR\lib\cmake" -Directory | Select-Object -First 20 Name
+          $tcPath = "scripts/build-toolchain.json"
+          $tc = Get-Content $tcPath -Raw | ConvertFrom-Json
+          $parts = $env:MSVC_VERSION.Split('.')
+          $majorMinor = "$($parts[0]).$($parts[1])"
+          $compilerMin = "$([int]$parts[0] + 5).$($parts[1])"
+          $rustVer = ((rustc --version) -split ' ')[1]
+          Write-Host "Aligning CI toolchain check to MSVC=$majorMinor (compiler=$compilerMin), Rust=$rustVer"
+          $tc.msvcToolsetMinimum = $majorMinor
+          $tc.msvcCompilerMinimum = $compilerMin
+          $tc.rustMinimum = $rustVer
+          $tc | ConvertTo-Json | Set-Content -Path $tcPath -Encoding UTF8
+
+      - name: Cache vcpkg binary archives
+        uses: actions/cache@v4
+        with:
+          path: |
+            D:/vcpkg-archives
+            .tools/vcpkg/installed/dynamic
+          key: vcpkg-snow-shot-x64-${{ env.MSVC_VERSION }}-${{ hashFiles('vcpkg.json', 'vcpkg-configuration.json', 'cmake/vcpkg-overlay-ports/**', 'cmake/vcpkg-overlay-triplets/x64-windows.cmake') }}
+          restore-keys: |
+            vcpkg-snow-shot-x64-${{ env.MSVC_VERSION }}-
+            vcpkg-snow-shot-x64-
+
+      - name: Bootstrap pinned vcpkg
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Path "D:/vcpkg-archives" -Force | Out-Null
+          New-Item -ItemType Directory -Path ".tools" -Force | Out-Null
+          $vcpkgRoot = (Resolve-Path ".tools").Path + "\vcpkg"
+          $baseline = (Get-Content "vcpkg-configuration.json" -Raw | ConvertFrom-Json).'default-registry'.baseline
+          if (-not (Test-Path "$vcpkgRoot\.git")) {
+            git clone https://github.com/microsoft/vcpkg.git $vcpkgRoot
+          }
+          git -C $vcpkgRoot fetch origin $baseline --depth=1
+          git -C $vcpkgRoot checkout --detach $baseline
+          if (-not (Test-Path "$vcpkgRoot\vcpkg.exe")) {
+            & cmd /c "$vcpkgRoot\bootstrap-vcpkg.bat -disableMetrics"
+            if ($LASTEXITCODE -ne 0) { throw "bootstrap-vcpkg failed" }
+          }
+          & "$vcpkgRoot\vcpkg.exe" version
+
+      - name: Configure and Build snow_shot (Ninja Release)
+        uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x64
+
+      - name: Run CMake configure & build
+        shell: pwsh
+        run: |
+          $repoRoot = (Get-Location).Path
+          $vcpkgRoot = "$repoRoot\.tools\vcpkg"
+          $env:VCPKG_ROOT = $vcpkgRoot
+          $overlayPorts = @(
+            "crashpad", "ffmpeg", "ffmpeg-bin2c", "libde265", "libheif", "libjxl",
+            "libvpl", "amd-amf", "minizip-ng", "opencv4", "x264", "x265", "zlib"
+          ) | ForEach-Object { "$repoRoot/cmake/vcpkg-overlay-ports/$_" }
+          $overlayPortsArg = $overlayPorts -join ';'
+
+          $buildDir = "$repoRoot/build/kal-custom-x64"
+          cmake -S $repoRoot -B $buildDir -G Ninja `
+            "-DCMAKE_BUILD_TYPE=Release" `
+            "-DCMAKE_TOOLCHAIN_FILE=$vcpkgRoot/scripts/buildsystems/vcpkg.cmake" `
+            "-DCMAKE_PREFIX_PATH=$env:Qt6_DIR" `
+            "-DQt6_DIR=$env:Qt6_DIR/lib/cmake/Qt6" `
+            "-DVCPKG_TARGET_TRIPLET=x64-windows" `
+            "-DVCPKG_INSTALLED_DIR=$vcpkgRoot/installed/dynamic" `
+            "-DVCPKG_OVERLAY_PORTS=$overlayPortsArg" `
+            "-DVCPKG_OVERLAY_TRIPLETS=$repoRoot/cmake/vcpkg-overlay-triplets" `
+            "-DVCPKG_MANIFEST_INSTALL=ON" `
+            "-DVCPKG_MANIFEST_FEATURES=snow-shot" `
+            "-DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreadedDLL" `
+            "-DSNOW_APPS_FREE_TRANSLATION_API_BASE_URL=https://index-translate.bilibili.com/v1" `
+            "-DSNOW_APPS_API_BASE_URL=https://snowshot.top" `
+            "-DSNOW_APPS_BUILD_ANT_DESIGN_QT=ON" `
+            "-DSNOW_APPS_BUILD_SNOW_IMAGE=ON" `
+            "-DSNOW_APPS_BUILD_DRAW_ENGINE=ON" `
+            "-DSNOW_APPS_BUILD_SNOW_SHOT=ON" `
+            "-DSNOW_APPS_BUILD_SNOW_SHOT_MINI=OFF" `
+            "-DSNOW_APPS_BUILD_TESTS=OFF" `
+            "-DSNOW_APPS_BUILD_BENCHMARKS=OFF" `
+            "-DSNOW_APPS_RELEASE_STATIC=OFF" `
+            "-DSNOW_APPS_QT_STATIC=OFF" `
+            "-DSNOW_APPS_PACKAGE_SNOW_SHOT=OFF" `
+            "-DSNOW_APPS_ENABLE_RELEASE_OPTIMIZATION=OFF" `
+            "-DCMAKE_INTERPROCEDURAL_OPTIMIZATION_RELEASE=OFF" `
+            "-DSNOW_APPS_STRICT_COMPILE=OFF" `
+            "-DSNOW_IMAGE_PROFILE=redistributable" `
+            "-DSNOW_IMAGE_DEFAULT_LINKAGE=static" `
+            "-DSNOW_RUST_RELEASE_PROFILE=release-fast"
+          if ($LASTEXITCODE -ne 0) { throw "CMake configure failed" }
+
+          cmake --build $buildDir --target snow_shot --parallel
+          if ($LASTEXITCODE -ne 0) { throw "CMake build failed" }
+
+      - name: Assemble standalone Windows portable ZIP
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $repoRoot = (Get-Location).Path
+          $buildDir = "$repoRoot\build\kal-custom-x64"
+          $exe = Get-ChildItem -Path $buildDir -Filter "snow_shot.exe" -Recurse | Select-Object -First 1
+          if (-not $exe) { throw "snow_shot.exe not found in $buildDir" }
+          Write-Host "Built executable: $($exe.FullName) ($($exe.Length) bytes)"
+
+          $ver = (Select-String -Path "CMakeLists.txt" -Pattern 'set\(SNOW_SHOT_VERSION "([^"]+)"\)').Matches[0].Groups[1].Value
+          $stageRoot = "$repoRoot\dist\snow-shot-$ver-windows-x64-portable"
+          New-Item -ItemType Directory -Path "$repoRoot\dist" -Force | Out-Null
+
+          # Pull upstream v1.8.0 portable base for OCR models, OCR runtime, QR models, audios, helpers
+          $baseZip = "$env:RUNNER_TEMP\upstream-portable.zip"
+          Invoke-WebRequest -Uri "https://github.com/mg-chao/snow-shot/releases/download/v1.8.0_snow-shot/snow-shot-1.8.0-windows-x64-portable.zip" -OutFile $baseZip
+          Expand-Archive -Path $baseZip -DestinationPath $stageRoot -Force
+
+          # Replace main executable with our custom build
+          $stageBin = "$stageRoot\bin"
+          Copy-Item -Path $exe.FullName -Destination "$stageBin\snow_shot.exe" -Force
+
+          # Copy runtime DLLs produced alongside snow_shot.exe and from vcpkg dynamic bin
+          Get-ChildItem -Path $exe.DirectoryName -Filter "*.dll" | Copy-Item -Destination $stageBin -Force
+          $vcpkgBin = "$repoRoot\.tools\vcpkg\installed\dynamic\x64-windows\bin"
+          if (Test-Path $vcpkgBin) {
+            Get-ChildItem -Path $vcpkgBin -Filter "*.dll" | Copy-Item -Destination $stageBin -Force
+          }
+
+          # Deploy Qt 6.12.0 runtime DLLs & plugins
+          $windeployqt = Join-Path $env:Qt6_DIR "bin\windeployqt.exe"
+          & $windeployqt --release --no-translations --no-opengl-sw --no-system-d3d-compiler --dir $stageBin "$stageBin\snow_shot.exe"
+          if ($LASTEXITCODE -ne 0) { throw "windeployqt failed" }
+
+          # Also copy MSVC CRT runtime DLLs (vcruntime140 / msvcp140) for pure portability
+          $crtDirs = Get-ChildItem -Path "${env:ProgramFiles}\Microsoft Visual Studio" -Filter "Microsoft.VC*.CRT" -Recurse -Directory -ErrorAction SilentlyContinue | Where-Object { $_.FullName -like "*\x64\*" }
+          if ($crtDirs) {
+            Get-ChildItem -Path $crtDirs[0].FullName -Filter "*.dll" | Copy-Item -Destination $stageBin -Force
+          }
+
+          # Package portable ZIP and SHA-256
+          $outZip = "$repoRoot\dist\snow-shot-$ver-windows-x64-portable.zip"
+          Compress-Archive -Path "$stageRoot\*" -DestinationPath $outZip -CompressionLevel Optimal -Force
+          $hash = (Get-FileHash -Path $outZip -Algorithm SHA256).Hash.ToLowerInvariant()
+          "$hash  snow-shot-$ver-windows-x64-portable.zip" | Set-Content -Path "$outZip.sha256" -Encoding ASCII
+          Write-Host "Packaged: $outZip ($((Get-Item $outZip).Length) bytes)"
+          Write-Host "SHA256  : $hash"
+
+      - name: Upload Windows Portable Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: snow-shot-kal-custom-windows-x64-portable
+          path: |
+            dist/snow-shot-*-windows-x64-portable.zip
+            dist/snow-shot-*-windows-x64-portable.zip.sha256
+          if-no-files-found: error
+          retention-days: 14

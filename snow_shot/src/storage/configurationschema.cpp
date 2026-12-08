@@ -339,9 +339,33 @@ constexpr SchemaPosition defaultDrawingToolbarPositionsData[] = {
     {defaultDrawingToolbarPositionsGroup11, std::size(defaultDrawingToolbarPositionsGroup11)},
     {defaultDrawingToolbarPositionsGroup12, std::size(defaultDrawingToolbarPositionsGroup12)},
     {defaultDrawingToolbarPositionsGroup13, std::size(defaultDrawingToolbarPositionsGroup13)}};
-QVector<QStringList> defaultDrawingToolbarPositions() {
+QVector<QStringList> upstreamDefaultDrawingToolbarPositions() {
     return schemaPositions(defaultDrawingToolbarPositionsData,
                            std::size(defaultDrawingToolbarPositionsData));
+}
+
+QVector<QStringList> defaultDrawingToolbarPositions() {
+    return {
+        {QStringLiteral("shape")},
+        {QStringLiteral("bracket"), QStringLiteral("angle"), QStringLiteral("distance"),
+         QStringLiteral("line"), QStringLiteral("arrow")},
+        {QStringLiteral("free-draw")},
+        {QStringLiteral("text")},
+        {QStringLiteral("separator")},
+        {QStringLiteral("filter")},
+        {QStringLiteral("undo")},
+        {QStringLiteral("redo")},
+    };
+}
+
+QStringList defaultDrawingToolbarHidden() {
+    return {
+        QStringLiteral("select"),         QStringLiteral("select-separator"),
+        QStringLiteral("magnifier"),      QStringLiteral("spotlight"),
+        QStringLiteral("highlighter"),    QStringLiteral("speech-bubble"),
+        QStringLiteral("serial-number"),  QStringLiteral("eraser"),
+        QStringLiteral("watermark"),
+    };
 }
 
 constexpr SchemaString defaultActionToolbarPositionsGroup0[] = {
@@ -369,9 +393,35 @@ constexpr SchemaPosition defaultActionToolbarPositionsData[] = {
     {defaultActionToolbarPositionsGroup7, std::size(defaultActionToolbarPositionsGroup7)},
     {defaultActionToolbarPositionsGroup8, std::size(defaultActionToolbarPositionsGroup8)},
     {defaultActionToolbarPositionsGroup9, std::size(defaultActionToolbarPositionsGroup9)}};
-QVector<QStringList> defaultActionToolbarPositions() {
+QVector<QStringList> upstreamDefaultActionToolbarPositions() {
     return editionActionPositions(schemaPositions(defaultActionToolbarPositionsData,
                                                   std::size(defaultActionToolbarPositionsData)));
+}
+
+QVector<QStringList> defaultActionToolbarPositions() {
+    return editionActionPositions({
+        {QStringLiteral("scrolling-screenshot")},
+        {QStringLiteral("text-translation")},
+        {QStringLiteral("text-recognition")},
+        {QStringLiteral("record-screen")},
+        {QStringLiteral("separator")},
+        {QStringLiteral("save-as-file")},
+        {QStringLiteral("pin-to-screen")},
+        {QStringLiteral("cancel")},
+        {QStringLiteral("copy")},
+    });
+}
+
+QStringList defaultActionToolbarHidden() {
+    QStringList hidden{
+        QStringLiteral("convert-to-html"),      QStringLiteral("convert-to-markdown"),
+        QStringLiteral("latex-recognition"),    QStringLiteral("barcode-recognition"),
+        QStringLiteral("document-recognition"), QStringLiteral("table-recognition"),
+        QStringLiteral("pin-window-to-screen"), QStringLiteral("image-editing"),
+        QStringLiteral("upload-to-cloud"),      QStringLiteral("airdrop"),
+        QStringLiteral("print"),                QStringLiteral("quick-save"),
+    };
+    return editionActionIds(hidden);
 }
 
 constexpr SchemaString kPinnedActionToolbarItemIdsData[] = {u"barcode-recognition",
@@ -429,11 +479,15 @@ QVector<QStringList> defaultPinnedActionToolbarPositions() {
                         std::size(defaultPinnedActionToolbarPositionsData)));
 }
 
-QJsonObject defaultToolbarLayout(const QVector<QStringList>& positions, bool actionTools = false) {
+QJsonObject defaultToolbarLayout(const QVector<QStringList>& positions, bool actionTools = false,
+                                 const QStringList& hidden = {}) {
+    QStringList resolvedHidden = hidden;
+    if (actionTools && app::edition::isMini &&
+        !resolvedHidden.contains(QStringLiteral("text-recognition"))) {
+        resolvedHidden.push_back(QStringLiteral("text-recognition"));
+    }
     return {{QStringLiteral("positions"), jsonArray(positions)},
-            {QStringLiteral("hidden"), actionTools && app::edition::isMini
-                                           ? QJsonArray{QStringLiteral("text-recognition")}
-                                           : QJsonArray()}};
+            {QStringLiteral("hidden"), jsonArray(resolvedHidden)}};
 }
 
 constexpr SchemaString kRecordingActionToolbarItemIdsData[] = {
@@ -1911,11 +1965,13 @@ QJsonValue materializeFactory(SchemaDefaultFactory factory) {
     case SchemaDefaultFactory::PicturesDirectory:
         return defaultOutputDirectory(QStandardPaths::PicturesLocation);
     case SchemaDefaultFactory::DrawingToolbar:
-        return defaultToolbarLayout(defaultDrawingToolbarPositions());
+        return defaultToolbarLayout(defaultDrawingToolbarPositions(), false,
+                                    defaultDrawingToolbarHidden());
     case SchemaDefaultFactory::PinnedToolbar:
         return defaultToolbarLayout(defaultPinnedActionToolbarPositions(), true);
     case SchemaDefaultFactory::ActionToolbar:
-        return defaultToolbarLayout(defaultActionToolbarPositions(), true);
+        return defaultToolbarLayout(defaultActionToolbarPositions(), true,
+                                    defaultActionToolbarHidden());
     case SchemaDefaultFactory::RecordingToolbar:
         return defaultToolbarLayout(defaultRecordingActionToolbarPositions());
     case SchemaDefaultFactory::NextSelectionType:
@@ -3094,16 +3150,38 @@ ConfigurationNormalization ConfigurationSchema::normalize(const QString& key,
                                       defaultFloatingToolbarLayout().hidden, false);
     }
     if (key == QStringLiteral("screenshot_toolbar/layout")) {
-        return normalizeToolbarLayout(value, kDrawingToolbarItemIds,
-                                      defaultDrawingToolbarPositions());
+        QJsonValue candidate = value;
+        if (value.isObject()) {
+            const QJsonObject obj = value.toObject();
+            if (obj.value(QStringLiteral("hidden")).toArray().isEmpty() &&
+                obj.value(QStringLiteral("positions")).toArray() ==
+                    jsonArray(upstreamDefaultDrawingToolbarPositions())) {
+                candidate = defaultToolbarLayout(defaultDrawingToolbarPositions(), false,
+                                                 defaultDrawingToolbarHidden());
+            }
+        }
+        return normalizeToolbarLayout(candidate, kDrawingToolbarItemIds,
+                                      defaultDrawingToolbarPositions(), false,
+                                      defaultDrawingToolbarHidden());
     }
     if (key == QStringLiteral("pin_to_screen/action_tools_layout")) {
         return normalizeToolbarLayout(value, kPinnedActionToolbarItemIds,
                                       defaultPinnedActionToolbarPositions());
     }
     if (key == QStringLiteral("screenshot_toolbar/action_tools_layout")) {
-        return normalizeToolbarLayout(value, kActionToolbarItemIds, defaultActionToolbarPositions(),
-                                      true);
+        QJsonValue candidate = value;
+        if (value.isObject()) {
+            const QJsonObject obj = value.toObject();
+            if (obj.value(QStringLiteral("hidden")).toArray().isEmpty() &&
+                obj.value(QStringLiteral("positions")).toArray() ==
+                    jsonArray(upstreamDefaultActionToolbarPositions())) {
+                candidate = defaultToolbarLayout(defaultActionToolbarPositions(), true,
+                                                 defaultActionToolbarHidden());
+            }
+        }
+        return normalizeToolbarLayout(candidate, kActionToolbarItemIds,
+                                      defaultActionToolbarPositions(), true,
+                                      defaultActionToolbarHidden());
     }
     if (key == QStringLiteral("screen_recording/action_tools_layout")) {
         return normalizeToolbarLayout(value, kRecordingActionToolbarItemIds,

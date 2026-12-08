@@ -413,7 +413,7 @@ editorDescriptors(storage::ScreenshotToolbarLayoutKind kind) {
     return nullptr;
 }
 
-[[nodiscard]] inline QVector<QStringList> defaultPositions() {
+[[nodiscard]] inline QVector<QStringList> upstreamDefaultDrawingPositions() {
     return {
         {QStringLiteral("select")},
         {QStringLiteral("select-separator")},
@@ -433,6 +433,30 @@ editorDescriptors(storage::ScreenshotToolbarLayoutKind kind) {
     };
 }
 
+[[nodiscard]] inline QVector<QStringList> defaultPositions() {
+    return {
+        {QStringLiteral("shape")},
+        {QStringLiteral("bracket"), QStringLiteral("angle"), QStringLiteral("distance"),
+         QStringLiteral("line"), QStringLiteral("arrow")},
+        {QStringLiteral("free-draw")},
+        {QStringLiteral("text")},
+        {QStringLiteral("separator")},
+        {QStringLiteral("filter")},
+        {QStringLiteral("undo")},
+        {QStringLiteral("redo")},
+    };
+}
+
+[[nodiscard]] inline QStringList defaultDrawingHidden() {
+    return {
+        QStringLiteral("select"),         QStringLiteral("select-separator"),
+        QStringLiteral("magnifier"),      QStringLiteral("spotlight"),
+        QStringLiteral("highlighter"),    QStringLiteral("speech-bubble"),
+        QStringLiteral("serial-number"),  QStringLiteral("eraser"),
+        QStringLiteral("watermark"),
+    };
+}
+
 [[nodiscard]] inline QVector<QStringList> editionActionPositions(QVector<QStringList> positions) {
     for (QStringList& position : positions) {
         position.removeIf([](const QString& id) {
@@ -444,7 +468,7 @@ editorDescriptors(storage::ScreenshotToolbarLayoutKind kind) {
     return positions;
 }
 
-[[nodiscard]] inline QVector<QStringList> actionDefaultPositions() {
+[[nodiscard]] inline QVector<QStringList> upstreamDefaultActionPositions() {
     return editionActionPositions({
         {QStringLiteral("convert-to-html"), QStringLiteral("convert-to-markdown"),
          QStringLiteral("latex-recognition"), QStringLiteral("barcode-recognition"),
@@ -461,6 +485,33 @@ editorDescriptors(storage::ScreenshotToolbarLayoutKind kind) {
         {QStringLiteral("cancel")},
         {QStringLiteral("copy")},
     });
+}
+
+[[nodiscard]] inline QVector<QStringList> actionDefaultPositions() {
+    return editionActionPositions({
+        {QStringLiteral("scrolling-screenshot")},
+        {QStringLiteral("text-translation")},
+        {QStringLiteral("text-recognition")},
+        {QStringLiteral("record-screen")},
+        {QStringLiteral("separator")},
+        {QStringLiteral("save-as-file")},
+        {QStringLiteral("pin-to-screen")},
+        {QStringLiteral("cancel")},
+        {QStringLiteral("copy")},
+    });
+}
+
+[[nodiscard]] inline QStringList actionDefaultHidden() {
+    QStringList hidden{
+        QStringLiteral("convert-to-html"),      QStringLiteral("convert-to-markdown"),
+        QStringLiteral("latex-recognition"),    QStringLiteral("barcode-recognition"),
+        QStringLiteral("document-recognition"), QStringLiteral("table-recognition"),
+        QStringLiteral("pin-window-to-screen"), QStringLiteral("image-editing"),
+        QStringLiteral("upload-to-cloud"),      QStringLiteral("airdrop"),
+        QStringLiteral("print"),                QStringLiteral("quick-save"),
+    };
+    hidden.removeIf([](const QString& id) { return !app::editionActionToolAvailable(id); });
+    return hidden;
 }
 
 [[nodiscard]] inline QVector<QStringList>
@@ -857,7 +908,13 @@ normalizedLayout(const storage::ScreenshotToolbarLayout& input, const QStringLis
 
 [[nodiscard]] inline storage::ScreenshotToolbarLayout
 normalizedLayout(const storage::ScreenshotToolbarLayout& input) {
-    return normalizedLayout(input, defaultOrder(storage::ScreenshotToolbarLayoutKind::DrawingTools),
+    auto candidate = input;
+    if (candidate.hidden.isEmpty() && candidate.positions == upstreamDefaultDrawingPositions()) {
+        candidate.positions = defaultPositions();
+        candidate.hidden = defaultDrawingHidden();
+    }
+    return normalizedLayout(candidate,
+                            defaultOrder(storage::ScreenshotToolbarLayoutKind::DrawingTools),
                             defaultPositions());
 }
 
@@ -880,8 +937,18 @@ normalizedLayout(const storage::ScreenshotToolbarLayout& input,
         return normalizedLayout(candidate, defaultOrder(kind), defaultPositions(kind), false,
                                 false);
     }
-    return normalizedLayout(input, defaultOrder(kind), defaultPositions(kind),
-                            kind == storage::ScreenshotToolbarLayoutKind::ActionTools);
+    if (kind == storage::ScreenshotToolbarLayoutKind::DrawingTools) {
+        return normalizedLayout(input);
+    }
+    if (kind == storage::ScreenshotToolbarLayoutKind::ActionTools) {
+        auto candidate = input;
+        if (candidate.hidden.isEmpty() && candidate.positions == upstreamDefaultActionPositions()) {
+            candidate.positions = actionDefaultPositions();
+            candidate.hidden = actionDefaultHidden();
+        }
+        return normalizedLayout(candidate, defaultOrder(kind), defaultPositions(kind), true);
+    }
+    return normalizedLayout(input, defaultOrder(kind), defaultPositions(kind), false);
 }
 
 namespace detail {
@@ -1102,7 +1169,7 @@ moveItemToHidden(const storage::ScreenshotToolbarLayout& input,
     case Icon::UploadToCloud:
         return adqt::icons::antd::outlined::CloudUpload();
     case Icon::SaveAsFile:
-        return custom::Save();
+        return adqt::icons::antd::outlined::Download();
     case Icon::RecordingStart:
         return custom::RecordingStart();
     case Icon::RecordingPause:

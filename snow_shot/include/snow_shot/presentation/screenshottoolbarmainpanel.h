@@ -32,11 +32,11 @@ class ConfigurationStore;
 
 namespace screenshot_action_toolbar {
 inline constexpr int ControlSize = 32;
-inline constexpr int IconSize = 24;
-inline constexpr int HorizontalMargin = 12;
+inline constexpr int IconSize = 20;
+inline constexpr int HorizontalMargin = 10;
 inline constexpr int VerticalMargin = 4;
 inline constexpr int PanelHeight = ControlSize + 2 * VerticalMargin;
-inline constexpr int PanelRadius = 8;
+inline constexpr int PanelRadius = 10;
 inline constexpr int RowSpacing = 6;
 } // namespace screenshot_action_toolbar
 

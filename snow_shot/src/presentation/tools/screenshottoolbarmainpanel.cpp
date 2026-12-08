@@ -33,16 +33,16 @@ namespace {
 namespace outlined_icons = adqt::icons::antd::outlined;
 
 constexpr int kButtonSize = 32;
-constexpr int kIconSize = 24;
-constexpr int kPanelHorizontalMargin = 12;
+constexpr int kIconSize = 20;
+constexpr int kPanelHorizontalMargin = 10;
 constexpr int kPanelMarginTop = 4;
 constexpr int kPanelMarginBottom = 4;
-constexpr int kDragHandleWidth = 18;
-constexpr int kDragHandleIconSize = 18;
+constexpr int kDragHandleWidth = 16;
+constexpr int kDragHandleIconSize = 16;
 constexpr int kDragHandleTrailingSpacing = 4;
-constexpr int kSeparatorHeight = 16;
+constexpr int kSeparatorHeight = 14;
 constexpr int kSeparatorWidth = 1;
-constexpr int kSeparatorSideSpacing = 12;
+constexpr int kSeparatorSideSpacing = 8;
 #if !defined(Q_OS_MACOS)
 constexpr qreal kShadowBlurRadius = 18.0;
 constexpr qreal kShadowOffsetX = 0.0;

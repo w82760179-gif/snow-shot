@@ -128,7 +128,8 @@ QString imageConversionPrompt(SnowShotImageConversionFormat format) {
                       "forms, iframes, SVG, or style attributes."));
 }
 
-void applyCustomReasoning(QJsonObject& body, const QString& provider, bool enabled) {
+void applyCustomReasoning(QJsonObject& body, const QString& provider, bool enabled,
+                          const QString& model = {}) {
     if (provider == QStringLiteral("qwen")) {
         body.insert(QStringLiteral("enable_thinking"), enabled);
     } else if (provider == QStringLiteral("deepseek") || provider == QStringLiteral("doubao")) {
@@ -140,6 +141,22 @@ void applyCustomReasoning(QJsonObject& body, const QString& provider, bool enabl
                 provider == QStringLiteral("glm"))) {
         // These providers' current models always reason, so Off requests their minimum effort.
         body.insert(QStringLiteral("reasoning_effort"), QStringLiteral("low"));
+    } else if (!enabled && provider == QStringLiteral("openai") && !model.isEmpty()) {
+        // OpenAI-compatible relays (e.g. multi-model gateways) often host thinking-by-default
+        // models while users leave the provider on OpenAI. Infer the appropriate off-switch from model ID.
+        const QString lower = model.trimmed().toLower();
+        if (lower.contains(QStringLiteral("qwen3")) || lower.contains(QStringLiteral("qwen-3")) ||
+            lower.contains(QStringLiteral("qwq"))) {
+            body.insert(QStringLiteral("enable_thinking"), false);
+        } else if (lower.contains(QStringLiteral("deepseek")) ||
+                   lower.contains(QStringLiteral("doubao"))) {
+            body.insert(QStringLiteral("thinking"),
+                        QJsonObject{{QStringLiteral("type"), QStringLiteral("disabled")}});
+        } else if (lower.contains(QStringLiteral("kimi")) ||
+                   lower.contains(QStringLiteral("gemini")) ||
+                   lower.contains(QStringLiteral("glm"))) {
+            body.insert(QStringLiteral("reasoning_effort"), QStringLiteral("low"));
+        }
     }
 }
 
@@ -181,7 +198,7 @@ QByteArray imageChatBody(const QString& model, const QImage& image, const QStrin
                                  QJsonObject{{QStringLiteral("role"), QStringLiteral("user")},
                                              {QStringLiteral("content"), content}}}}};
     if (custom) {
-        applyCustomReasoning(body, provider, supportsReasoning);
+        applyCustomReasoning(body, provider, supportsReasoning, model);
     } else if (snowShotExpertModelId(model)) {
         applyExpertReasoning(body, 8192);
     } else {
@@ -1751,7 +1768,7 @@ SnowShotApiClient::streamTranslation(const SnowShotTranslationRequest& input, QO
         if (custom != nullptr) {
             body.remove(QStringLiteral("temperature"));
             body.remove(QStringLiteral("max_tokens"));
-            applyCustomReasoning(body, custom->provider, custom->supportsReasoning);
+            applyCustomReasoning(body, custom->provider, custom->supportsReasoning, custom->model);
             body.insert(QStringLiteral("stream"), true);
         }
     }
