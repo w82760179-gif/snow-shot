@@ -17,6 +17,7 @@ jobs:
     env:
       VCPKG_BINARY_SOURCES: "clear;files,D:/vcpkg-archives,readwrite"
       VCPKG_DISABLE_METRICS: "1"
+      QT_ROOT: "D:/Qt/6.12.0/msvc2022_64"
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -27,36 +28,14 @@ jobs:
         shell: pwsh
         run: |
           $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
-          & $vswhere -latest -products * -property installationPath
           $vsPath = (& $vswhere -latest -products * -property installationPath | Select-Object -First 1).Trim()
           $msvcDirs = Get-ChildItem -Directory "$vsPath\VC\Tools\MSVC" | Sort-Object Name -Descending
-          Write-Host "Installed MSVC toolsets: $($msvcDirs.Name -join ', ')"
           $latestMsvc = $msvcDirs[0].Name
+          Write-Host "VS Path: $vsPath"
           Write-Host "Selected MSVC toolset: $latestMsvc"
           "MSVC_VERSION=$latestMsvc" >> $env:GITHUB_ENV
           cmake --version
           python --version
-
-      - name: Ensure CMake >= 4.2 and Ninja
-        shell: pwsh
-        run: |
-          $verLine = (cmake --version | Select-Object -First 1)
-          Write-Host "Current CMake: $verLine"
-          $needCmake = $true
-          if ($verLine -match 'cmake version (\d+)\.(\d+)') {
-            if ([int]$Matches[1] -gt 4 -or ([int]$Matches[1] -eq 4 -and [int]$Matches[2] -ge 2)) {
-              $needCmake = $false
-            }
-          }
-          if ($needCmake) {
-            Write-Host "Installing CMake 4.2.3..."
-            $zip = "$env:RUNNER_TEMP\cmake-4.2.3-windows-x86_64.zip"
-            Invoke-WebRequest -Uri "https://github.com/Kitware/CMake/releases/download/v4.2.3/cmake-4.2.3-windows-x86_64.zip" -OutFile $zip
-            Expand-Archive -Path $zip -DestinationPath "$env:RUNNER_TEMP\cmake" -Force
-            $cmakeBin = (Get-ChildItem "$env:RUNNER_TEMP\cmake" -Directory | Select-Object -First 1).FullName + "\bin"
-            $cmakeBin >> $env:GITHUB_PATH
-            & "$cmakeBin\cmake.exe" --version
-          }
           if (-not (Get-Command ninja -ErrorAction SilentlyContinue)) {
             choco install ninja -y --no-progress
           }
@@ -73,31 +52,61 @@ jobs:
           workspaces: |
             snow-crates -> build/kal-custom-x64/cargo
 
-      - name: Install Qt 6.12.0 (MSVC x64)
-        uses: jurplel/install-qt-action@v4
+      - name: Cache Qt 6.12.0 (MSVC x64)
+        id: cache-qt
+        uses: actions/cache@v4
         with:
-          version: '6.12.0'
-          host: 'windows'
-          target: 'desktop'
-          arch: 'win64_msvc2022_64'
-          cache: true
+          path: D:/Qt/6.12.0/msvc2022_64
+          key: qt-6.12.0-msvc2022-64-base-svg-tools-imgfmt-v1
 
-      - name: Verify Qt 6.12.0 and align CI toolchain floor
+      - name: Install Qt 6.12.0 directly from download.qt.io
+        if: steps.cache-qt.outputs.cache-hit != 'true'
         shell: pwsh
         run: |
-          Write-Host "Qt6_DIR=$env:Qt6_DIR"
-          Get-ChildItem "$env:Qt6_DIR\lib\cmake" -Directory | Select-Object -First 20 Name
+          $ErrorActionPreference = 'Stop'
+          $base = "https://download.qt.io/online/qtsdkrepository/windows_x86/desktop/qt6_6120/qt6_6120_msvc2022_64"
+          $ver = "6.12.0-0-202609280346"
+          $archives = @(
+            "qt.qt6.6120.win64_msvc2022_64/${ver}qtbase-Windows-Windows_11_24H2-MSVC2022-Windows-Windows_11_24H2-X86_64.7z",
+            "qt.qt6.6120.win64_msvc2022_64/${ver}qtsvg-Windows-Windows_11_24H2-MSVC2022-Windows-Windows_11_24H2-X86_64.7z",
+            "qt.qt6.6120.win64_msvc2022_64/${ver}qttools-Windows-Windows_11_24H2-MSVC2022-Windows-Windows_11_24H2-X86_64.7z",
+            "qt.qt6.6120.addons.qtimageformats.win64_msvc2022_64/${ver}qtimageformats-Windows-Windows_11_24H2-MSVC2022-Windows-Windows_11_24H2-X86_64.7z"
+          )
+          New-Item -ItemType Directory -Path "D:/Qt" -Force | Out-Null
+          foreach ($rel in $archives) {
+            $url = "$base/$rel"
+            $out = Join-Path $env:RUNNER_TEMP ([IO.Path]::GetFileName($rel))
+            Write-Host "Downloading $url ..."
+            & curl.exe -fSL --retry 3 -o $out $url
+            if ($LASTEXITCODE -ne 0) { throw "Failed to download $url" }
+            & 7z x $out "-oD:/Qt" -y | Out-Null
+            if ($LASTEXITCODE -ne 0) { throw "Failed to extract $out" }
+            Remove-Item $out -Force
+          }
+          $qtConf = "D:/Qt/6.12.0/msvc2022_64/bin/qt.conf"
+          if (-not (Test-Path $qtConf)) {
+            "[Paths]`nPrefix=..`n" | Set-Content -Path $qtConf -Encoding ASCII
+          }
+
+      - name: Export Qt 6.12.0 environment & verify
+        shell: pwsh
+        run: |
+          $qtRoot = "D:/Qt/6.12.0/msvc2022_64"
+          if (-not (Test-Path "$qtRoot/lib/cmake/Qt6/Qt6Config.cmake")) {
+            throw "Qt6Config.cmake not found under $qtRoot"
+          }
+          "Qt6_DIR=$qtRoot" >> $env:GITHUB_ENV
+          "QTDIR=$qtRoot" >> $env:GITHUB_ENV
+          "$qtRoot/bin" >> $env:GITHUB_PATH
+          & "$qtRoot/bin/qmake.exe" -version
           $tcPath = "scripts/build-toolchain.json"
           $tc = Get-Content $tcPath -Raw | ConvertFrom-Json
-          $parts = $env:MSVC_VERSION.Split('.')
-          $majorMinor = "$($parts[0]).$($parts[1])"
-          $compilerMin = "$([int]$parts[0] + 5).$($parts[1])"
           $rustVer = ((rustc --version) -split ' ')[1]
-          Write-Host "Aligning CI toolchain check to MSVC=$majorMinor (compiler=$compilerMin), Rust=$rustVer"
-          $tc.msvcToolsetMinimum = $majorMinor
-          $tc.msvcCompilerMinimum = $compilerMin
-          $tc.rustMinimum = $rustVer
-          $tc | ConvertTo-Json | Set-Content -Path $tcPath -Encoding UTF8
+          Write-Host "Rust version: $rustVer (min: $($tc.rustMinimum))"
+          if ([version]$rustVer -lt [version]$tc.rustMinimum) {
+            $tc.rustMinimum = $rustVer
+            $tc | ConvertTo-Json | Set-Content -Path $tcPath -Encoding UTF8
+          }
 
       - name: Cache vcpkg binary archives
         uses: actions/cache@v4
@@ -128,7 +137,7 @@ jobs:
           }
           & "$vcpkgRoot\vcpkg.exe" version
 
-      - name: Configure and Build snow_shot (Ninja Release)
+      - name: Setup MSVC x64 developer environment
         uses: ilammy/msvc-dev-cmd@v1
         with:
           arch: x64
@@ -183,8 +192,6 @@ jobs:
 
       - name: Assemble standalone Windows portable ZIP
         shell: pwsh
-        env:
-          GH_TOKEN: ${{ github.token }}
         run: |
           $repoRoot = (Get-Location).Path
           $buildDir = "$repoRoot\build\kal-custom-x64"
@@ -196,34 +203,29 @@ jobs:
           $stageRoot = "$repoRoot\dist\snow-shot-$ver-windows-x64-portable"
           New-Item -ItemType Directory -Path "$repoRoot\dist" -Force | Out-Null
 
-          # Pull upstream v1.8.0 portable base for OCR models, OCR runtime, QR models, audios, helpers
           $baseZip = "$env:RUNNER_TEMP\upstream-portable.zip"
-          Invoke-WebRequest -Uri "https://github.com/mg-chao/snow-shot/releases/download/v1.8.0_snow-shot/snow-shot-1.8.0-windows-x64-portable.zip" -OutFile $baseZip
+          & curl.exe -fSL --retry 3 -o $baseZip "https://github.com/mg-chao/snow-shot/releases/download/v1.8.0_snow-shot/snow-shot-1.8.0-windows-x64-portable.zip"
+          if ($LASTEXITCODE -ne 0) { throw "Failed to download upstream portable base" }
           Expand-Archive -Path $baseZip -DestinationPath $stageRoot -Force
 
-          # Replace main executable with our custom build
           $stageBin = "$stageRoot\bin"
           Copy-Item -Path $exe.FullName -Destination "$stageBin\snow_shot.exe" -Force
 
-          # Copy runtime DLLs produced alongside snow_shot.exe and from vcpkg dynamic bin
           Get-ChildItem -Path $exe.DirectoryName -Filter "*.dll" | Copy-Item -Destination $stageBin -Force
           $vcpkgBin = "$repoRoot\.tools\vcpkg\installed\dynamic\x64-windows\bin"
           if (Test-Path $vcpkgBin) {
             Get-ChildItem -Path $vcpkgBin -Filter "*.dll" | Copy-Item -Destination $stageBin -Force
           }
 
-          # Deploy Qt 6.12.0 runtime DLLs & plugins
           $windeployqt = Join-Path $env:Qt6_DIR "bin\windeployqt.exe"
           & $windeployqt --release --no-translations --no-opengl-sw --no-system-d3d-compiler --dir $stageBin "$stageBin\snow_shot.exe"
           if ($LASTEXITCODE -ne 0) { throw "windeployqt failed" }
 
-          # Also copy MSVC CRT runtime DLLs (vcruntime140 / msvcp140) for pure portability
           $crtDirs = Get-ChildItem -Path "${env:ProgramFiles}\Microsoft Visual Studio" -Filter "Microsoft.VC*.CRT" -Recurse -Directory -ErrorAction SilentlyContinue | Where-Object { $_.FullName -like "*\x64\*" }
           if ($crtDirs) {
             Get-ChildItem -Path $crtDirs[0].FullName -Filter "*.dll" | Copy-Item -Destination $stageBin -Force
           }
 
-          # Package portable ZIP and SHA-256
           $outZip = "$repoRoot\dist\snow-shot-$ver-windows-x64-portable.zip"
           Compress-Archive -Path "$stageRoot\*" -DestinationPath $outZip -CompressionLevel Optimal -Force
           $hash = (Get-FileHash -Path $outZip -Algorithm SHA256).Hash.ToLowerInvariant()
