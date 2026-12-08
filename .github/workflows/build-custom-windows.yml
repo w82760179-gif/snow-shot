@@ -72,14 +72,14 @@ jobs:
             "qt.qt6.6120.win64_msvc2022_64/${ver}qttools-Windows-Windows_11_24H2-MSVC2022-Windows-Windows_11_24H2-X86_64.7z",
             "qt.qt6.6120.addons.qtimageformats.win64_msvc2022_64/${ver}qtimageformats-Windows-Windows_11_24H2-MSVC2022-Windows-Windows_11_24H2-X86_64.7z"
           )
-          New-Item -ItemType Directory -Path "D:/Qt" -Force | Out-Null
+          New-Item -ItemType Directory -Path "D:/Qt/6.12.0/msvc2022_64" -Force | Out-Null
           foreach ($rel in $archives) {
             $url = "$base/$rel"
             $out = Join-Path $env:RUNNER_TEMP ([IO.Path]::GetFileName($rel))
             Write-Host "Downloading $url ..."
             & curl.exe -fSL --retry 3 -o $out $url
             if ($LASTEXITCODE -ne 0) { throw "Failed to download $url" }
-            & 7z x $out "-oD:/Qt" -y | Out-Null
+            & 7z x $out "-oD:/Qt/6.12.0/msvc2022_64" -y | Out-Null
             if ($LASTEXITCODE -ne 0) { throw "Failed to extract $out" }
             Remove-Item $out -Force
           }
